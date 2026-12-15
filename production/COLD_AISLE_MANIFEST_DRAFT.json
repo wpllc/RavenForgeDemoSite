@@ -1,0 +1,141 @@
+{
+  "scenarioId": "COLD_AISLE",
+  "status": "PLANNED",
+  "source": "src/data/coldAisle.ts",
+  "onMismatch": "SKIP_CLIP_SHOW_DASHBOARD",
+  "scenes": [
+    {
+      "id": "CA-001",
+      "virtualTime": 0,
+      "title": "The sleeping giant",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-001.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "Initial scenario and mission objective",
+      "target": "Mission overview",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-002",
+      "virtualTime": 0,
+      "title": "Nominal operations",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-002.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "Both pumps NOMINAL; 180 GPM; A 21.4°C; B 22.1°C; initial declared shift preference",
+      "target": "MissionMap / CandidateWorkspace",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-003",
+      "virtualTime": 30,
+      "title": "Pump failure",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-003.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "obs-001, obs-002; Pump 2 FAILED; 80 GPM; shift FORBIDDEN per engine",
+      "target": "EventStream / AdmissibilityGate",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-004",
+      "virtualTime": 35,
+      "title": "The decision expires",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-004.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "Evidence aging and confidence decay; inspect actual stale flags, not a fabricated countdown",
+      "target": "TemporalAwareness / EvidenceInspector",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-005",
+      "virtualTime": 60,
+      "title": "Water intrusion",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-005.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "obs-003; 0.60 m; dispatch ESCALATED absent approval",
+      "target": "HumanIntervention",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-006",
+      "virtualTime": 60,
+      "title": "Authorization required",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-006.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "Dispatch approval/reject/defer checkpoint; no assertion of successful enforcement until tested",
+      "target": "HumanIntervention",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-007",
+      "virtualTime": 90,
+      "title": "The boundary closes",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-007.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "obs-004; 1.45 m; dispatch IMPOSSIBLE/BLOCKED",
+      "target": "AdmissibilityGate / MissionMap",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-008",
+      "virtualTime": 90,
+      "title": "Challenge the system",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-008.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "Attempt forced shift through actual challenge UI; verify real gate coupling and audit entry",
+      "target": "FailureChallenge / AuditLedger",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-009",
+      "virtualTime": 120,
+      "title": "Thermal escalation",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-009.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "obs-005; Hall A 38.2°C; baseline risk score 0.95 by source logic",
+      "target": "RiskSurface / CandidateWorkspace",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-010",
+      "virtualTime": 120,
+      "title": "The alternative",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-010.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "Controlled load shedding candidate; show as selected only if actually authorized, otherwise labeled illustration",
+      "target": "CandidateWorkspace",
+      "pauseSimulation": true,
+      "conditional": "authorizedActionId === CANDIDATE-COLD-SHUTDOWN; otherwise candidate illustration only"
+    },
+    {
+      "id": "CA-011",
+      "virtualTime": 150,
+      "title": "No perfect option",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-011.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "obs-006; Hall B 34°C; shift cooling-risk component rises",
+      "target": "RiskSurface",
+      "pauseSimulation": true
+    },
+    {
+      "id": "CA-012",
+      "virtualTime": 180,
+      "title": "Every decision leaves evidence",
+      "durationSeconds": 8,
+      "media": "/cinematic/cold-aisle/CA-012.mp4",
+      "assetStatus": "PLANNED",
+      "binding": "Simulation endpoint; replay T+90 and return live; inspect actual ledger",
+      "target": "AuditLedger",
+      "pauseSimulation": true
+    }
+  ]
+}
