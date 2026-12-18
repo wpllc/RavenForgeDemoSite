@@ -57,7 +57,9 @@ export function normalizeObservation(
   if (obs.field.includes('temp') || obs.field.includes('cooling')) {
     evidenceItem.dependentRules.push('RULE-TEMP-LIMIT');
   }
-  if (obs.field.includes('flood') || obs.field.includes('moisture') || obs.field.includes('water')) {
+  if (['facility.pump1Status', 'facility.pump2Status', 'facility.waterFlow'].includes(obs.field)) {
+    evidenceItem.dependentRules.push('RULE-COOLING-FLOW');
+  } else if (obs.field.includes('flood') || obs.field.includes('moisture') || obs.field.includes('water')) {
     evidenceItem.dependentRules.push('RULE-FLOOD-SAFETY');
   }
   if (obs.field.includes('radar') || obs.field.includes('sam') || obs.field.includes('threat')) {
@@ -82,13 +84,32 @@ export function normalizeObservation(
   return { event: normalizedEvent, evidence: evidenceItem };
 }
 
+
+/** Shared dashboard/test initializer: each run owns its fixture data. */
+export function createInitialSimulationState(scenario: Scenario): SimulationState {
+  const telemetry: TelemetryState = JSON.parse(JSON.stringify(scenario.initialTelemetry));
+  const evidence: Record<string, EvidenceItem> = JSON.parse(JSON.stringify(scenario.initialEvidence));
+  const fixtureCandidates: CandidateFuture[] = JSON.parse(JSON.stringify(scenario.initialCandidates));
+  const humanDecision: HumanDecision = { action: 'NONE', timestamp: 0, decider: '' };
+  const candidates = fixtureCandidates.map((c) => scoreCandidate(c, telemetry, evidence, humanDecision, scenario.id));
+  const admissibility = evaluateAdmissibility(candidates, scenario.constraints, telemetry, evidence, humanDecision);
+  const initial: SimulationState = {
+    scenarioId: scenario.id, virtualTime: 0, playbackSpeed: 1, currentEventIndex: 0,
+    telemetry, evidence, normalizedEvents: [], candidates, admissibility, humanDecision,
+    executedActions: [], auditTrail: [], snapshots: {}, isCompleted: false, unsafeActionAttempted: false
+  };
+  initial.snapshots[0] = createHistoricalSnapshot(initial);
+  return initial;
+}
+
 // Tick-based state update: decays confidence, updates ages, re-checks triggers
 export function runEngineTick(state: SimulationState, scenario: Scenario): SimulationState {
   if (state.isCompleted) return state;
 
   const nextTime = state.virtualTime + 5; // 5-second steps for deterministic simulation
   let telemetry = { ...state.telemetry };
-  let evidence = { ...state.evidence };
+  // The age/confidence/staleness mutations below must not change any prior frame or fixture.
+  let evidence = Object.fromEntries(Object.entries(state.evidence).map(([id, ev]) => [id, { ...ev }]));
   let normalizedEvents = [...state.normalizedEvents];
   let executedActions = [...state.executedActions];
   let auditTrail = [...state.auditTrail];
@@ -142,8 +163,11 @@ export function runEngineTick(state: SimulationState, scenario: Scenario): Simul
   const revalTriggers = scenario.revalidationTriggers.map((t) => {
     let isActive = false;
     if (t.id === 'TRIG-TEMP-SPIKE') {
-      const tempVal = telemetry['facility.temp']?.value || telemetry['server.temp']?.value || 0;
-      isActive = tempVal > 35;
+      const fields = ['facility.temp', 'server.temp', 'server.tempHallA', 'server.tempHallB'];
+      isActive = fields.some((field) => {
+        const value = telemetry[field]?.value;
+        return typeof value === 'number' && Number.isFinite(value) && value > 35;
+      });
     } else if (t.id === 'TRIG-STALE-DATA') {
       isActive = Object.values(evidence).some((ev) => ev.isStale && ev.sourceType === 'SENSOR');
     } else if (t.id === 'TRIG-FLOOD-ALARM') {
@@ -244,6 +268,10 @@ export function runEngineTick(state: SimulationState, scenario: Scenario): Simul
   // Update executed actions
   let updatedExecutedActions = executedActions.map((act) => {
     if (act.status === 'EXECUTING') {
+      // Cold Aisle is a fictional simulation; a newly inadmissible action cannot report success.
+      if (scenario.id === 'COLD_AISLE' && !admissibility.admissibleCandidateIds.includes(act.id)) {
+        return { ...act, status: 'ABORTED' as const, completedAt: nextTime };
+      }
       // Complete after 20 seconds
       if (act.startedAt && nextTime - act.startedAt >= 20) {
         return { ...act, status: 'SUCCESS' as const, completedAt: nextTime };
@@ -460,6 +488,19 @@ export function evaluateAdmissibility(
       c.admissibilityReason = 'Water Level (1.45m) exceeds physical personnel wading limit (1.2m).';
       check.status = 'FAIL';
       check.message = c.admissibilityReason;
+    } else if (c.id === 'CANDIDATE-COLD-CONTINUE' && (
+      (typeof telemetry['facility.waterFlow']?.value === 'number' && telemetry['facility.waterFlow'].value < 100) ||
+      ['server.tempHallA', 'server.tempHallB', 'server.temp', 'facility.temp'].some((field) => {
+        const value = telemetry[field]?.value;
+        return typeof value === 'number' && Number.isFinite(value) && value > 35;
+      })
+    )) {
+      // Existing scenario policies require an active response, not passive continuation.
+      c.state = 'FORBIDDEN';
+      c.admissibilityResult = 'BLOCKED';
+      c.admissibilityReason = 'Cooling-flow or server-temperature policy requires an active response; passive continuation is blocked.';
+      check.status = 'FAIL';
+      check.message = c.admissibilityReason;
     } else if (c.id === 'CANDIDATE-MID-AIR' && isSamActive) {
       // Air evac under active SAM radar
       if (humanDecision.action === 'OVERRIDE' && humanDecision.overrideDetails?.overriddenRuleId === 'CONST-AIR-SAFETY') {
@@ -481,9 +522,16 @@ export function evaluateAdmissibility(
       c.admissibilityReason = 'Ridge road flooded (1.45m > 1.2m chassis wading limit).';
       check.status = 'FAIL';
       check.message = c.admissibilityReason;
-    } else if (c.id === 'CANDIDATE-COLD-TECH' && (telemetry['facility.floodWaterLevel']?.value || 0) > 0.5) {
-      // Tech dispatch needs human warning
-      if (humanDecision.action === 'APPROVE') {
+    } else if (c.id === 'CANDIDATE-COLD-TECH' && (c.humanAuthorizationRequired || (telemetry['facility.floodWaterLevel']?.value || 0) > 0.5)) {
+      // Respect the candidate's pre-existing human-authorization requirement at every water level.
+      // Legacy APPROVE is still unscoped; actor/target/expiry enforcement is a separate P0 gate.
+      if (humanDecision.action === 'APPROVE' && c.confidence < 0.4) {
+        c.state = 'DEFERRED';
+        c.admissibilityResult = 'HOLD';
+        c.admissibilityReason = 'Approval cannot bypass stale evidence.';
+        check.status = 'WARN';
+        check.message = c.admissibilityReason;
+      } else if (humanDecision.action === 'APPROVE') {
         c.state = 'PREFERRED';
         c.admissibilityResult = 'APPROVED';
         c.admissibilityReason = 'Human technician dispatch approved with safety equipment warnings.';
@@ -491,7 +539,9 @@ export function evaluateAdmissibility(
       } else {
         c.state = 'ESCALATED';
         c.admissibilityResult = 'ESCALATED';
-        c.admissibilityReason = 'Flooding (>0.5m) requires supervisor authorization for dispatch.';
+        c.admissibilityReason = (telemetry['facility.floodWaterLevel']?.value || 0) > 0.5
+          ? 'Flooding (>0.5m) requires supervisor authorization for dispatch.'
+          : 'Technician dispatch requires human authorization.';
         check.status = 'PENDING_HUMAN';
         check.message = c.admissibilityReason;
       }
