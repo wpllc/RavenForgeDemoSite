@@ -17,10 +17,10 @@ export const AuditLedger: React.FC<AuditLedgerProps> = ({
   return (
     <div className="w-full bg-[#0F1626] border border-[#24354F] rounded-lg p-4 flex flex-col h-full overflow-hidden">
       <div className="flex justify-between items-center mb-3">
-        <span className="text-xs uppercase tracking-widest text-[#8E9AAB] font-mono">Chained Immutable Audit Ledger</span>
+        <span className="text-xs uppercase tracking-widest text-[#8E9AAB] font-mono">Simulation Audit Trace</span>
         <div className="flex items-center space-x-1">
           <span className="w-1.5 h-1.5 rounded-full bg-[#00E676]"></span>
-          <span className="text-[9px] text-[#00E676] font-mono">APPEND-ONLY SECURED</span>
+          <span className="text-[9px] text-[#00E676] font-mono">DEMO CHECKSUM ONLY</span>
         </div>
       </div>
 
@@ -31,7 +31,7 @@ export const AuditLedger: React.FC<AuditLedgerProps> = ({
               <th className="pb-1">Time</th>
               <th className="pb-1">Gate State</th>
               <th className="pb-1">Target Event</th>
-              <th className="pb-1">Ledger Integrity Hash</th>
+              <th className="pb-1">Demo Checksum</th>
               <th className="pb-1 text-right">Action</th>
             </tr>
           </thead>
@@ -95,7 +95,7 @@ export const AuditLedger: React.FC<AuditLedgerProps> = ({
             <span className="text-[#FFD600]">Triggered Policies:</span> {selectedEntry.triggeredRuleIds.join(', ') || 'None'}
           </div>
           <div className="flex justify-between">
-            <span>Auth Path Hash Chain:</span>
+            <span>Noncryptographic demo chain:</span>
             <span className="text-[#F0F4F8] font-bold">{selectedEntry.demoIntegrityChainHash}</span>
           </div>
         </div>
