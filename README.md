@@ -36,5 +36,5 @@ To launch the demonstration dashboard locally, perform the following steps:
 3. **Temporal Awareness Clock**: Evidence age and drift decay.
 4. **Risk Surface Plot**: SVG Consequence/Impact maps.
 5. **Admissibility Gate Check**: PASS/FAIL policy constraints.
-6. **Break-Glass Emergency Override**: IRREVOCABLE override capability with authority filters.
-7. **Immutable Audit ledger**: SHA hash chain transition blocks.
+6. **Break-Glass Emergency Override**: simulated operator requests and gate outcomes. This is not production authority or a guarantee of real-world execution.
+7. **Simulation audit trace**: deterministic, noncryptographic `rf_dig_` checksums. Not a SHA hash chain, authenticated evidence, or a tamper-proof production ledger.

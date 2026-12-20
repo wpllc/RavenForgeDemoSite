@@ -3,6 +3,8 @@ import { HumanDecision, CandidateFuture, GateDecision } from '../types';
 
 interface HumanInterventionProps {
   decisionState: HumanDecision;
+  scenarioId: string;
+  readOnly: boolean;
   candidates: CandidateFuture[];
   admissibilityDecision: GateDecision;
   onHumanAction: (action: 'APPROVE' | 'REJECT' | 'DEFER' | 'OVERRIDE', details?: any) => void;
@@ -10,6 +12,8 @@ interface HumanInterventionProps {
 
 export const HumanIntervention: React.FC<HumanInterventionProps> = ({
   decisionState,
+  scenarioId,
+  readOnly,
   candidates,
   admissibilityDecision,
   onHumanAction
@@ -56,6 +60,21 @@ export const HumanIntervention: React.FC<HumanInterventionProps> = ({
     setShowOverrideForm(false);
   };
 
+  if (scenarioId === 'COLD_AISLE') {
+    const technician = candidates.find(c => c.id === 'CANDIDATE-COLD-TECH');
+    const blocked = !technician || ['IMPOSSIBLE','FORBIDDEN'].includes(technician.state);
+    const request = (action: 'APPROVE' | 'REJECT' | 'DEFER') =>
+      onHumanAction(action,{candidateId:'CANDIDATE-COLD-TECH',authority:action === 'APPROVE' ? 'SUPERVISOR' : 'OPERATOR'});
+    return <div className="w-full bg-[#0F1626] border border-[#24354F] rounded-lg p-4 text-xs font-mono space-y-2">
+      <div className="text-[#8E9AAB] uppercase">Human Control Deck — Simulation Only</div>
+      <p>Technician dispatch: {technician?.state || 'Unavailable'}. {technician?.admissibilityReason}</p>
+      <p>Approval simulates a supervisor, binds current dependencies and expires after 30 virtual seconds. It is not authenticated personnel authority.</p>
+      <button disabled={readOnly || blocked} onClick={() => request('APPROVE')} className="block border rounded p-2 disabled:opacity-40">Simulate scoped supervisor approval</button>
+      <button disabled={readOnly || blocked} onClick={() => request('REJECT')} className="block border rounded p-2 disabled:opacity-40">Reject technician dispatch</button>
+      <button disabled={readOnly || blocked} onClick={() => request('DEFER')} className="block border rounded p-2 disabled:opacity-40">Defer technician dispatch</button>
+      <p>Hard physical limits cannot be overridden. Historical replay is read-only.</p>
+    </div>;
+  }
   return (
     <div className="w-full bg-[#0F1626] border border-[#24354F] rounded-lg p-4 flex flex-col h-full justify-between">
       <div>

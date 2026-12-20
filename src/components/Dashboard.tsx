@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { SimulationState, Scenario, HumanDecision, CandidateFuture, EvidenceItem, AuditEntry } from '../types';
-import { runEngineTick, evaluateAdmissibility, scoreCandidate, calculateDemoHash } from '../engine/ravenForgeEngine';
+import { runEngineTick, evaluateAdmissibility, scoreCandidate, calculateDemoHash, createInitialSimulationState, makeColdDecision } from '../engine/ravenForgeEngine';
 import { coldAisleScenario } from '../data/coldAisle';
 import { midnightShieldScenario } from '../data/midnightShield';
 
@@ -31,54 +31,7 @@ export const Dashboard: React.FC = () => {
   const [showViolationModal, setShowViolationModal] = useState(false);
 
   function getInitialState(scenario: Scenario): SimulationState {
-    const initialCandidates = scenario.initialCandidates.map((c) =>
-      scoreCandidate(c, scenario.initialTelemetry, scenario.initialEvidence, { action: 'NONE', timestamp: 0, decider: '' }, scenario.id)
-    );
-
-    const admissibility = evaluateAdmissibility(
-      initialCandidates,
-      scenario.constraints,
-      scenario.initialTelemetry,
-      scenario.initialEvidence,
-      { action: 'NONE', timestamp: 0, decider: '' }
-    );
-
-    const initialSnapshot = {
-      virtualTime: 0,
-      telemetry: JSON.parse(JSON.stringify(scenario.initialTelemetry)),
-      evidence: JSON.parse(JSON.stringify(scenario.initialEvidence)),
-      candidates: JSON.parse(JSON.stringify(initialCandidates)),
-      admissibility: JSON.parse(JSON.stringify(admissibility)),
-      activeRiskSurface: {
-        coordinates: initialCandidates.map((c) => ({
-          x: c.riskScore,
-          y: c.riskDecomposition[0]?.score || 0.1,
-          label: c.name,
-          risk: c.riskScore,
-          uncertainty: 1 - c.confidence
-        }))
-      },
-      humanDecisionState: { action: 'NONE' as const, timestamp: 0, decider: '' },
-      auditTrailLength: 0
-    };
-
-    return {
-      scenarioId: scenario.id,
-      virtualTime: 0,
-      playbackSpeed: 1,
-      currentEventIndex: 0,
-      telemetry: scenario.initialTelemetry,
-      evidence: scenario.initialEvidence,
-      normalizedEvents: [],
-      candidates: initialCandidates,
-      admissibility,
-      humanDecision: { action: 'NONE', timestamp: 0, decider: '' },
-      executedActions: [],
-      auditTrail: [],
-      snapshots: { 0: initialSnapshot },
-      isCompleted: false,
-      unsafeActionAttempted: false
-    };
+    return createInitialSimulationState(scenario);
   }
 
   // Handle Scenario Change
@@ -123,12 +76,13 @@ export const Dashboard: React.FC = () => {
 
   // Step event manually
   const handleStepForward = () => {
-    if (simState.isCompleted) return;
+    if (simState.isCompleted || activeReplayTime !== null) return;
     setSimState((prev) => runEngineTick(prev, activeScenario));
   };
 
   // Human interaction decisions
   const handleHumanAction = (action: 'APPROVE' | 'REJECT' | 'DEFER' | 'OVERRIDE', details?: any) => {
+    if (activeReplayTime !== null || simState.isCompleted) return;
     let updatedDecision: HumanDecision = {
       action: action === 'DEFER' ? 'DEFER' : action,
       timestamp: simState.virtualTime,
@@ -140,6 +94,11 @@ export const Dashboard: React.FC = () => {
     }
 
     setSimState((prev) => {
+      if (prev.isCompleted) return prev;
+      if (prev.scenarioId === 'COLD_AISLE') {
+        if (action === 'OVERRIDE') return prev;
+        updatedDecision = makeColdDecision(prev, action, details?.candidateId || '', details?.authority === 'SUPERVISOR' ? 'SUPERVISOR' : 'OPERATOR');
+      }
       const nextCandidates = prev.candidates.map((c) =>
         scoreCandidate(c, prev.telemetry, prev.evidence, updatedDecision, prev.scenarioId)
       );
@@ -149,25 +108,43 @@ export const Dashboard: React.FC = () => {
         activeScenario.constraints,
         prev.telemetry,
         prev.evidence,
-        updatedDecision
+        updatedDecision,
+        prev.virtualTime
       );
 
-      // Append Override log entry if active
+      // Record requested human decisions and actual gate outcomes.
       let nextAudit = [...prev.auditTrail];
+      if (prev.scenarioId === 'COLD_AISLE') {
+        const previousHash = nextAudit[nextAudit.length - 1]?.demoIntegrityChainHash || 'rf_genesis';
+        const target = details?.candidateId || '';
+        const result = nextCandidates.find(c => c.id === target);
+        const entry: AuditEntry = {
+          timestamp: prev.virtualTime, eventId: `AUDIT-HUMAN-${prev.virtualTime}-${nextAudit.length}`,
+          source: 'SIMULATED_HUMAN_CONTROL', previousStateSummary: prev.admissibility.decision,
+          newStateSummary: `Target ${target}: ${result?.admissibilityResult || 'HOLD'}; gate ${nextAdmissibility.decision}`,
+          triggeredRuleIds: [], candidateScoresBefore: prev.candidates.reduce((acc,c) => ({...acc,[c.id]:c.riskScore}),{}),
+          candidateScoresAfter: nextCandidates.reduce((acc,c) => ({...acc,[c.id]:c.riskScore}),{}),
+          gateResult: nextAdmissibility.decision, humanAction: action, evidenceReferences: [],
+          explanation: JSON.stringify({decision:updatedDecision,target,result:result?.admissibilityReason || 'No target admitted'}),
+          futureRevalidationConditions: [], demoIntegrityChainHash: ''
+        };
+        entry.demoIntegrityChainHash = calculateDemoHash(previousHash, JSON.stringify(entry));
+        nextAudit.push(entry);
+      }
       if (action === 'OVERRIDE') {
         const prevHash = nextAudit[nextAudit.length - 1]?.demoIntegrityChainHash || 'rf_genesis';
-        const explanation = `CRITICAL ROOT OVERRIDE: Rule ${details.overriddenRuleId} bypassed by ${details.authorityLevel}. Reason: "${details.reason}".`;
+        const explanation = `SIMULATED OVERRIDE REQUEST: Rule ${details.overriddenRuleId}, requested authority ${details.authorityLevel}; resulting gate ${nextAdmissibility.decision}. Reason: "${details.reason}".`;
 
         const overrideAuditEntry: AuditEntry = {
           timestamp: prev.virtualTime,
           eventId: `AUDIT-OVERRIDE-${prev.virtualTime}`,
           source: 'HUMAN_OPERATOR_ROOT',
           previousStateSummary: prev.admissibility.decision,
-          newStateSummary: `APPROVED (FORCED)`,
+          newStateSummary: `Gate: ${nextAdmissibility.decision}`,
           triggeredRuleIds: [details.overriddenRuleId],
           candidateScoresBefore: prev.candidates.reduce((acc, c) => ({ ...acc, [c.id]: c.riskScore }), {}),
           candidateScoresAfter: nextCandidates.reduce((acc, c) => ({ ...acc, [c.id]: c.riskScore }), {}),
-          gateResult: 'APPROVED',
+          gateResult: nextAdmissibility.decision,
           humanAction: 'OVERRIDE',
           evidenceReferences: [],
           explanation,
@@ -189,6 +166,7 @@ export const Dashboard: React.FC = () => {
 
   // Attempt Violation (Failure-First Challenge)
   const handleAttemptInvalidAction = (details: { candidateId: string; message: string; rulesViolated: string[] }) => {
+    if (activeReplayTime !== null || simState.isCompleted) return;
     setSimState((prev) => {
       let nextAudit = [...prev.auditTrail];
       const prevHash = nextAudit[nextAudit.length - 1]?.demoIntegrityChainHash || 'rf_genesis';
@@ -375,6 +353,8 @@ export const Dashboard: React.FC = () => {
               candidates={activeFrameState.candidates}
               admissibilityDecision={activeFrameState.admissibility.decision}
               onHumanAction={handleHumanAction}
+              scenarioId={activeScenario.id}
+              readOnly={activeReplayTime !== null || simState.isCompleted}
             />
             <FailureChallenge
               scenarioId={activeScenario.id}
