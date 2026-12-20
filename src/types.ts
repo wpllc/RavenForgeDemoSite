@@ -143,11 +143,21 @@ export interface OverrideRequest {
   timestamp: number;
 }
 
+/** Fictional simulation-only authorization; not an authenticated identity credential. */
+export interface ColdDecisionScope {
+  scenarioId: 'COLD_AISLE';
+  candidateId: string;
+  authority: 'OPERATOR' | 'SUPERVISOR';
+  issuedAt: number;
+  expiresAt: number;
+  dependencyVersion: string;
+}
 export interface HumanDecision {
   action: 'APPROVE' | 'REJECT' | 'DEFER' | 'REQUEST_EVIDENCE' | 'OVERRIDE' | 'NONE';
   timestamp: number;
   decider: string;
   overrideDetails?: OverrideRequest;
+  coldScope?: ColdDecisionScope;
 }
 
 export interface ExecutionAction {
