@@ -176,7 +176,8 @@ try {
   assert(candidates[0].state === 'ESCALATED', 'Technician dispatch under mild flood is ESCALATED without human approval');
 
   const admissibilityWithAuth = evaluateAdmissibility(candidates, [], telemetry, {}, { action: 'APPROVE', timestamp: 0, decider: 'OPERATOR' });
-  assert(candidates[0].state === 'PREFERRED', 'Technician dispatch becomes preferred/admissible after human approval');
+  // Supersedes the unsafe legacy expectation: unscoped OPERATOR approval cannot meet supervisor policy.
+  assert(candidates[0].state === 'ESCALATED' && admissibilityWithAuth.authorizedActionId !== candidates[0].id, 'Unscoped OPERATOR approval must not admit technician dispatch');
 } catch (e: any) {
   assert(false, `Test 5 threw error: ${e.message}`);
 }
