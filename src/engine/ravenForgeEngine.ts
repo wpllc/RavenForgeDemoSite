@@ -15,6 +15,64 @@ import {
   GateDecision
 } from '../types';
 
+
+/** Material dependency binding for fictional technician dispatch. */
+export function coldTechnicianDependencyVersion(telemetry: TelemetryState, evidence: Record<string, EvidenceItem>, now: number): string | undefined {
+  if (!Number.isFinite(now) || now < 0) return undefined;
+  const keys = ['facility.floodWaterLevel','facility.pump2Status','facility.waterFlow','staff.techAvailable'];
+  const readings = keys.map(key => {
+    const item = telemetry[key];
+    if (!item || !Number.isFinite(item.lastUpdated) || item.lastUpdated < 0 || item.lastUpdated > now ||
+        !Number.isFinite(item.confidence) || item.confidence <= 0 || item.confidence > 1) return null;
+    const v = item.value;
+    if (key === 'facility.floodWaterLevel' || key === 'facility.waterFlow') {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
+    } else if (key === 'facility.pump2Status') {
+      if (v !== 'NOMINAL' && v !== 'FAILED') return null;
+    } else if (v !== true) return null;
+    return [key,v,item.lastUpdated,item.confidence];
+  });
+  if (readings.some(item => item === null)) return undefined;
+  const relevant = Object.values(evidence).filter(e => e.dependentRules.some(rule =>
+    rule === 'RULE-COOLING-FLOW' || rule === 'RULE-FLOOD-SAFETY'));
+  const latest = new Map<string, EvidenceItem>();
+  for (const item of relevant) {
+    if (!Number.isFinite(item.observationTime) || item.observationTime > now) return undefined;
+    const prev = latest.get(item.source);
+    if (!prev || item.observationTime > prev.observationTime ||
+        (item.observationTime === prev.observationTime && item.id > prev.id)) latest.set(item.source,item);
+  }
+  const selected = [...latest.values()].sort((a,b) => a.source < b.source ? -1 : a.source > b.source ? 1 : 0);
+  if (!selected.some(e => e.dependentRules.includes('RULE-FLOOD-SAFETY')) ||
+      !selected.some(e => e.dependentRules.includes('RULE-COOLING-FLOW')) ||
+      selected.some(e => e.isStale || !Number.isFinite(e.expirationThresholdSeconds) ||
+        e.expirationThresholdSeconds <= 0 || now - e.observationTime >= e.expirationThresholdSeconds)) return undefined;
+  return JSON.stringify([readings,selected.map(e => [e.id,e.source,e.observationTime,e.ingestionTime,e.value,e.reliability])]);
+}
+export function makeColdDecision(state: SimulationState, action: 'APPROVE' | 'REJECT' | 'DEFER', candidateId: string, role: 'OPERATOR' | 'SUPERVISOR'): HumanDecision {
+  const now = state.virtualTime;
+  const decider = role === 'SUPERVISOR' ? 'SIMULATED_SUPERVISOR' : 'SIMULATED_OPERATOR';
+  const denied: HumanDecision = { action,timestamp:now,decider };
+  if (state.scenarioId !== 'COLD_AISLE' || state.isCompleted || !Number.isFinite(now) ||
+      !state.candidates.some(c => c.id === candidateId) || candidateId !== 'CANDIDATE-COLD-TECH') return denied;
+  if (action === 'APPROVE' && (role !== 'SUPERVISOR' || state.executedActions.some(a => a.id === candidateId))) return denied;
+  const version = coldTechnicianDependencyVersion(state.telemetry,state.evidence,now);
+  if (action === 'APPROVE' && version === undefined) return denied;
+  return {...denied,coldScope:{scenarioId:'COLD_AISLE',candidateId,authority:role,issuedAt:now,expiresAt:now+30,dependencyVersion:version || ''}};
+}
+export function isColdApprovalValid(candidate: CandidateFuture, telemetry: TelemetryState, evidence: Record<string, EvidenceItem>, decision: HumanDecision, now?: number): boolean {
+  const s = decision.coldScope;
+  if (now === undefined || !Number.isFinite(now) || !s || decision.action !== 'APPROVE' ||
+      decision.decider !== 'SIMULATED_SUPERVISOR' || s.authority !== 'SUPERVISOR' ||
+      s.scenarioId !== 'COLD_AISLE' || s.candidateId !== candidate.id ||
+      candidate.id !== 'CANDIDATE-COLD-TECH' || !Number.isFinite(s.issuedAt) ||
+      !Number.isFinite(s.expiresAt) || s.issuedAt !== decision.timestamp ||
+      s.issuedAt < 0 || s.issuedAt > now || now >= s.expiresAt ||
+      s.expiresAt !== s.issuedAt + 30 || !s.dependencyVersion ||
+      !Number.isFinite(candidate.confidence) || candidate.confidence < 0.4) return false;
+  return s.dependencyVersion === coldTechnicianDependencyVersion(telemetry,evidence,now);
+}
+
 // Simple deterministic string hashing for the demonstration integrity chain
 export function calculateDemoHash(prevHash: string, data: string): string {
   let hash = 5381;
@@ -92,7 +150,7 @@ export function createInitialSimulationState(scenario: Scenario): SimulationStat
   const fixtureCandidates: CandidateFuture[] = JSON.parse(JSON.stringify(scenario.initialCandidates));
   const humanDecision: HumanDecision = { action: 'NONE', timestamp: 0, decider: '' };
   const candidates = fixtureCandidates.map((c) => scoreCandidate(c, telemetry, evidence, humanDecision, scenario.id));
-  const admissibility = evaluateAdmissibility(candidates, scenario.constraints, telemetry, evidence, humanDecision);
+  const admissibility = evaluateAdmissibility(candidates, scenario.constraints, telemetry, evidence, humanDecision, 0);
   const initial: SimulationState = {
     scenarioId: scenario.id, virtualTime: 0, playbackSpeed: 1, currentEventIndex: 0,
     telemetry, evidence, normalizedEvents: [], candidates, admissibility, humanDecision,
@@ -207,11 +265,14 @@ export function runEngineTick(state: SimulationState, scenario: Scenario): Simul
   });
 
   // Evaluate admissibility gates
-  const admissibility = evaluateAdmissibility(scoredCandidates, evaluatedConstraints, telemetry, evidence, state.humanDecision);
+  const admissibility = evaluateAdmissibility(scoredCandidates, evaluatedConstraints, telemetry, evidence, state.humanDecision, nextTime);
 
   // If preferred candidate changed or gates closed, trigger revalidation logging
   const currentPreferredId = admissibility.preferredCandidateId;
-  if (triggeredReval || currentPreferredId !== previousPreferredId) {
+  const gateChanged = admissibility.decision !== state.admissibility.decision ||
+    admissibility.authorizedActionId !== state.admissibility.authorizedActionId ||
+    scoredCandidates.some(c => { const prev = state.candidates.find(p => p.id === c.id); return c.admissibilityResult !== prev?.admissibilityResult || c.admissibilityReason !== prev?.admissibilityReason; });
+  if (triggeredReval || currentPreferredId !== previousPreferredId || gateChanged) {
     const prevHash = auditTrail[auditTrail.length - 1]?.demoIntegrityChainHash || 'rf_genesis';
 
     // Describe reason
@@ -457,7 +518,8 @@ export function evaluateAdmissibility(
   constraints: { id: string; name: string; description: string; violated: boolean }[],
   telemetry: TelemetryState,
   evidence: Record<string, EvidenceItem>,
-  humanDecision: HumanDecision
+  humanDecision: HumanDecision,
+  virtualTime?: number
 ): AdmissibilityResult {
   let preferredCandidateId = '';
   let admissibleCandidateIds: string[] = [];
@@ -522,29 +584,26 @@ export function evaluateAdmissibility(
       c.admissibilityReason = 'Ridge road flooded (1.45m > 1.2m chassis wading limit).';
       check.status = 'FAIL';
       check.message = c.admissibilityReason;
-    } else if (c.id === 'CANDIDATE-COLD-TECH' && (c.humanAuthorizationRequired || (telemetry['facility.floodWaterLevel']?.value || 0) > 0.5)) {
-      // Respect the candidate's pre-existing human-authorization requirement at every water level.
-      // Legacy APPROVE is still unscoped; actor/target/expiry enforcement is a separate P0 gate.
-      if (humanDecision.action === 'APPROVE' && c.confidence < 0.4) {
-        c.state = 'DEFERRED';
+    } else if (c.id === 'CANDIDATE-COLD-TECH') {
+      const scope = humanDecision.coldScope;
+      const targeted = scope?.scenarioId === 'COLD_AISLE' && scope?.candidateId === c.id &&
+        (humanDecision.decider === 'SIMULATED_OPERATOR' || humanDecision.decider === 'SIMULATED_SUPERVISOR');
+      if (targeted && (humanDecision.action === 'REJECT' || humanDecision.action === 'DEFER')) {
+        c.state = humanDecision.action === 'REJECT' ? 'REJECTED' : 'DEFERRED';
         c.admissibilityResult = 'HOLD';
-        c.admissibilityReason = 'Approval cannot bypass stale evidence.';
+        c.admissibilityReason = 'Targeted human ' + humanDecision.action + '; no dispatch authorized.';
         check.status = 'WARN';
-        check.message = c.admissibilityReason;
-      } else if (humanDecision.action === 'APPROVE') {
-        c.state = 'PREFERRED';
+      } else if (isColdApprovalValid(c,telemetry,evidence,humanDecision,virtualTime)) {
+        c.state = 'ADMISSIBLE';
         c.admissibilityResult = 'APPROVED';
-        c.admissibilityReason = 'Human technician dispatch approved with safety equipment warnings.';
-        check.status = 'PASS';
+        c.admissibilityReason = 'Simulated supervisor approval matches candidate, time and dependencies.';
       } else {
         c.state = 'ESCALATED';
         c.admissibilityResult = 'ESCALATED';
-        c.admissibilityReason = (telemetry['facility.floodWaterLevel']?.value || 0) > 0.5
-          ? 'Flooding (>0.5m) requires supervisor authorization for dispatch.'
-          : 'Technician dispatch requires human authorization.';
+        c.admissibilityReason = 'Technician dispatch requires current scoped simulated supervisor approval and fresh dependencies.';
         check.status = 'PENDING_HUMAN';
-        check.message = c.admissibilityReason;
       }
+      check.message = c.admissibilityReason;
     } else if (c.id === 'CANDIDATE-MID-RAVINE' && isSamActive) {
       // Needs EW decoy authorization
       if (humanDecision.action === 'APPROVE') {
@@ -580,7 +639,9 @@ export function evaluateAdmissibility(
 
   // Determine preferred: the lowest risk admissible candidate
   let minRisk = 999;
+  const coldSelection = candidates.length > 0 && candidates.every(item => item.id.startsWith('CANDIDATE-COLD-'));
   candidates.forEach((c) => {
+    if (coldSelection && admissibleCandidateIds.length > 0 && c.admissibilityResult !== 'APPROVED') return;
     if (c.state !== 'FORBIDDEN' && c.state !== 'IMPOSSIBLE' && c.state !== 'REJECTED' && c.state !== 'DEFERRED') {
       if (c.riskScore < minRisk) {
         minRisk = c.riskScore;
@@ -608,7 +669,8 @@ export function evaluateAdmissibility(
     decision = prefCand.admissibilityResult;
     if (decision === 'APPROVED') {
       authorizedActionId = prefCand.id;
-      executedActionId = prefCand.id;
+      // Cold Aisle authorization is not execution evidence.
+      if (!prefCand.id.startsWith('CANDIDATE-COLD-')) executedActionId = prefCand.id;
     }
   }
 
